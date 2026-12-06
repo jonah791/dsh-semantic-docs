@@ -284,6 +284,10 @@ export interface EntryFacts {
   implLatestCommitSubject?: string | null
   /** 该提交触及的仓库相对路径全集（成因 A 归因用：见 D3 的「共享装配点」判定）。 */
   implLatestCommitFiles?: string[]
+  /** 触发提交的改动规模（行数 = 插入+删除）。null = 取不到（不猜）。 */
+  implLatestCommitLines?: number | null
+  /** 触发提交触及的文件数。null = 取不到（不猜）。 */
+  implLatestCommitFileCount?: number | null
   /** impl 文件是否存在**未提交**的工作区改动（成因 B：不判 D3，改由调用方标注）。 */
   implDirty?: boolean
   /** twins（同语义副本）中最新的 mtime。**不参与 D3**，仅供排查展示。 */
@@ -403,8 +407,14 @@ export function detectDrift(input: DriftInput): DriftIssue[] {
         const basis = committedBasis
           ? 'impl 最近提交'
           : 'impl 最新 mtime（**未经版本控制核对**：git 不可用或该文件未纳入版本控制）'
+        // 改动规模：**只报不改**——判据不看规模（那要判断），但把规模报出来，
+        // 让读者能一眼分辨「一行声明改动」与「真语义变更」（2026-12-07 实测：
+        // 57 条 D3 里 31 条是 1–10 行的 `deferLoading: true`，把 18 条真漂移淹了）。
+        const stat = facts.implLatestCommitLines == null
+          ? ' · 改动规模：未知（stat 取不到）'
+          : ` · 改动规模：${facts.implLatestCommitLines} 行 / ${facts.implLatestCommitFileCount ?? '?'} 文件`
         const attr = facts.implLatestCommitSha
-          ? ` · 触发提交 ${facts.implLatestCommitSha}「${facts.implLatestCommitSubject ?? ''}」`
+          ? ` · 触发提交 ${facts.implLatestCommitSha}「${facts.implLatestCommitSubject ?? ''}」${stat}`
           : ''
         // 成因 A：共享装配点 ⇒ **抑制本条 D3**（不报警），由 semantic_check 的 notes 披露同一判定结果。
         // ⚠ 不能 `return`——那会连本条后面的 D4/D6 检查一起跳过（一个缺陷换另一个）。

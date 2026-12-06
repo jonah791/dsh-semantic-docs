@@ -117,11 +117,19 @@ export interface GitLike {
   lastCommit(absPath: string): { atMs: number; sha: string; subject: string; files: string[] } | null
   /** 该路径是否有**未提交**的工作区改动。 */
   isDirty(absPath: string): boolean
+  /**
+   * 该路径最后一次提交的**改动规模**（行数 = 插入+删除，文件数）。
+   *
+   * 用途：D3 报「实现比文档新」时让读者分辨「一行声明改动」与「真语义变更」——
+   * 判据本身不看规模（那是判断），但把规模**报出来**（只报不改）。
+   * 取不到 ⇒ null，由调用方如实标「规模未知」，不猜 0。
+   */
+  commitStat(absPath: string): { lines: number; files: number } | null
 }
 
 /** 无 git 环境下的空实现（不猜、不假装有版本信息）。 */
 export function createNullGit(): GitLike {
-  return { lastCommit: () => null, isDirty: () => false }
+  return { lastCommit: () => null, isDirty: () => false, commitStat: () => null }
 }
 
 /**
@@ -133,6 +141,7 @@ export function createNullGit(): GitLike {
 export function createNodeGit(workspace: string, maxCommits = 3000): GitLike {
   const repoCache = new Map<string, Map<string, { atMs: number; sha: string; subject: string; files: string[] }>>()
   const dirtyCache = new Map<string, boolean>()
+  const statCache = new Map<string, { lines: number; files: number } | null>()
 
   const git = (cwd: string, args: string[]): string | null => {
     try {
@@ -195,6 +204,34 @@ export function createNodeGit(workspace: string, maxCommits = 3000): GitLike {
       const dirty = out !== null && out.trim() !== ''
       dirtyCache.set(key, dirty)
       return dirty
+    },
+    commitStat: (absPath) => {
+      const repo = repoRootOf(absPath)
+      if (repo === null) return null
+      const rel = toPosix(relative(repo, absPath))
+      const entry = loadRepo(repo).get(rel)
+      if (entry === undefined) return null
+      const key = repo + '\u0000' + entry.sha
+      const hit = statCache.get(key)
+      if (hit !== undefined) return hit
+      const out = git(repo, ['show', '--stat', '--format=', entry.sha])
+      if (out === null) {
+        statCache.set(key, null)
+        return null
+      }
+      let files = 0
+      let lines = 0
+      for (const line of out.split('\n')) {
+        const mF = /(\d+) files? changed/.exec(line)
+        const mI = /(\d+) insertion/.exec(line)
+        const mD = /(\d+) deletion/.exec(line)
+        if (mF !== null) files = Number(mF[1])
+        if (mI !== null) lines += Number(mI[1])
+        if (mD !== null) lines += Number(mD[1])
+      }
+      const result = { lines, files }
+      statCache.set(key, result)
+      return result
     },
   }
 }
@@ -273,6 +310,7 @@ export function collectEntryFacts(entry: RegistryEntry, workspace: string, fs: F
   let implLatestPath: string | null = null
   // 2026-09-22（t-c54b41c6 成因 B）：**已提交**的改动才是真源；mtime 只作兜底与展示。
   let implLatestCommit: { atMs: number; sha: string; subject: string; files: string[] } | null = null
+  let implLatestCommitStat: { lines: number; files: number } | null = null
   let implDirty = false
   for (const rel of entry.impl ?? []) {
     const abs = absOf(workspace, rel)
@@ -286,7 +324,10 @@ export function collectEntryFacts(entry: RegistryEntry, workspace: string, fs: F
       implLatestPath = rel
     }
     const c = git.lastCommit(abs)
-    if (c !== null && (implLatestCommit === null || c.atMs > implLatestCommit.atMs)) implLatestCommit = c
+    if (c !== null && (implLatestCommit === null || c.atMs > implLatestCommit.atMs)) {
+      implLatestCommit = c
+      implLatestCommitStat = git.commitStat(abs)
+    }
     if (git.isDirty(abs)) implDirty = true
   }
   let twinsLatest = 0
@@ -313,6 +354,8 @@ export function collectEntryFacts(entry: RegistryEntry, workspace: string, fs: F
     implLatestCommitSha: implLatestCommit?.sha ?? null,
     implLatestCommitSubject: implLatestCommit?.subject ?? null,
     implLatestCommitFiles: implLatestCommit?.files ?? [],
+    implLatestCommitLines: implLatestCommitStat?.lines ?? null,
+    implLatestCommitFileCount: implLatestCommitStat?.files ?? null,
     implDirty,
     twinsLatestMtimeMs: twinsLatest > 0 ? twinsLatest : null,
     doc,
